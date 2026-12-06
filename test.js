@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
+const { createInterface } = require('node:readline');
 const { test } = require('node:test');
 const { io } = require('socket.io-client');
 
@@ -22,19 +23,22 @@ async function startServer(t) {
         }
     });
 
-    const result = await new Promise((resolve, reject) => {
+    const lines = createInterface({ input: server.stdout });
+    const origin = await new Promise((resolve, reject) => {
         let output = '';
         const timeout = setTimeout(() => {
             reject(new Error(`Timed out waiting for the server:\n${output}`));
         }, 4000);
-        server.stdout.on('data', (chunk) => {
-            output += chunk;
-            const match = /Server listening on port (\d+)/.exec(output);
+        function onLine(line) {
+            output += line + '\n';
+            const match = /Server listening on port (\d+)/.exec(line);
             if (match) {
+                lines.off('line', onLine);
                 clearTimeout(timeout);
                 resolve(`http://127.0.0.1:${match[1]}`);
             }
-        });
+        }
+        lines.on('line', onLine);
         server.stderr.on('data', (chunk) => { output += chunk; });
         server.once('error', (error) => {
             clearTimeout(timeout);
@@ -45,7 +49,17 @@ async function startServer(t) {
             reject(new Error(`Server exited with code ${code}:\n${output}`));
         });
     });
-    return result;
+    return { origin, lines };
+}
+
+async function waitForDisconnect(lines, socketId) {
+    const signal = AbortSignal.timeout(4000);
+    for (;;) {
+        const [line] = await once(lines, 'line', { signal });
+        if (line.startsWith(socketId + ' disconnected:')) {
+            return;
+        }
+    }
 }
 
 async function connect(t, origin, transport = 'polling') {
@@ -69,7 +83,7 @@ async function join(socket, room, username) {
 }
 
 test('serves the app and keeps playback room state through a host handoff', async (t) => {
-    const origin = await startServer(t);
+    const { origin, lines } = await startServer(t);
     const home = await fetch(origin);
     assert.equal(home.status, 200);
     assert.match(await home.text(), /Vynchronize/);
@@ -98,6 +112,10 @@ test('serves the app and keeps playback room state through a host handoff', asyn
         videoId: 'M7lc1UVf-VE',
     });
 
+    const changedVideo = nextEvent(guest, 'changeVideoClient');
+    host.emit('change video', { room: 'runtime-test', videoId: 'aqz-KE-bpKQ', time: 0 });
+    assert.deepEqual((await changedVideo)[0], { videoId: 'aqz-KE-bpKQ' });
+
     const autoHost = nextEvent(guest, 'autoHost');
     const usersUpdated = nextEvent(guest, 'get users');
     host.disconnect();
@@ -106,8 +124,11 @@ test('serves the app and keeps playback room state through a host handoff', asyn
     const hostChanged = nextEvent(guest, 'setHost');
     guest.emit('change host', { room: 'runtime-test' });
     await hostChanged;
+    assert.equal(await guest.timeout(4000).emitWithAck('get video'), 'aqz-KE-bpKQ');
 
+    const guestDisconnected = waitForDisconnect(lines, guest.id);
     guest.disconnect();
+    await guestDisconnected;
     const newcomer = await connect(t, origin);
     const newHost = nextEvent(newcomer, 'setHost');
     assert.deepEqual(await join(newcomer, 'runtime-test', 'Newcomer'), ['Newcomer']);
