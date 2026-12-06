@@ -34,25 +34,25 @@ YouTube Data API V3
 
 ##### How to run the server
 
-Install Dependencies
-```
-npm install
-```
+Use Node.js 24 LTS. If you use nvm, run `nvm use` from the repo directory.
 
-Create a `.env` file and add API keys for YouTube Data API V3 and Dailymotion SDK (Optional) as YT3_API_KEY and DM_API_KEY
-
-Run the server
-```
+```sh
+npm ci
 node server
 ```
 
-Access the page by going to localhost:3000
+Open <http://localhost:3000>. To add YouTube videos to the queue or import
+YouTube playlists, set `YT3_API_KEY` in a local `.env` file as shown in
+`.env.example`. Basic playback and room features work without an API key.
 
 ##### How to run CI tests
 
-```
+```sh
 npm test
 ```
+
+The integration test starts a local server on an ephemeral port and exercises
+room membership, queued playback, and host handoff with two Socket.IO clients.
 
 ---
 
@@ -85,17 +85,11 @@ that people want to be auto-synced rather than hitting the sync button over
 and over. For example if you join an already existing room, you want to jump
 right into the content rather than worrying about syncing!
 
-To do this I created a host socket which would be marked when a room is created.
-This host socket is responsible for sending all the important video information
-to any new sockets that join. Socket.IO rooms have a really nice variable that
-can hold specific information for a room.
-
-```
-io.sockets.adapter.rooms['room-'+roomnum].host = socket.id
-```
-
-Along with holding the host information this object also holds the current
-video, player, and connected clients.
+The first socket to join a room becomes its host. The host provides playback
+information when guests join. The server stores the host, player, video IDs,
+user list, and queue in an in-memory room state Map. Socket.IO tracks socket
+membership and routes broadcasts. Room state is removed when the last socket
+leaves.
 
 ##### Video Players
 
@@ -124,17 +118,14 @@ parse videos from any link, but that may be out of my ability at the moment!
 
 ##### The Room Object
 
-io.sockets.adapter.rooms['room-'+roomnum]
-
-This is the special object generated for every room created. Here is it's structure:
+The server creates this state object for each room:
 
 ```
-io.sockets.adapter.rooms['room-'+roomnum]
+roomStates.get('room-' + roomnum)
 │   .host
 |   .hostName
 |   .users
 │   .currPlayer
-|   .length
 │
 └───.currVideo
 │   |   .yt
@@ -183,10 +174,6 @@ io.sockets.adapter.rooms['room-'+roomnum]
 |       |   title
 |       |   }]
 |
-└───.sockets
-    │   SOCKET-ID1
-    │   SOCKET-ID2
-    |   ...
 ```
 
 **Some Notable Things**

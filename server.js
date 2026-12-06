@@ -1,309 +1,125 @@
-require('dotenv').config();
+const { loadEnvFile } = require('node:process');
+const { createServer } = require('node:http');
+const express = require('express');
+const { Server } = require('socket.io');
 
-var express = require('express');
-var app = express();
-var server = require('http').createServer(app);
-var io = require('socket.io').listen(server);
-users = [];
-connections = [];
-rooms = [];
-// Store all of the sockets and their respective room numbers
-userrooms = {}
+try {
+    loadEnvFile();
+} catch (error) {
+    if (error.code !== 'ENOENT') {
+        throw error;
+    }
+}
 
-YT3_API_KEY = process.env.YT3_API_KEY;
-DM_API_KEY = process.env.DM_API_KEY;
+const app = express();
+const server = createServer(app);
+const io = new Server(server);
+const roomStates = new Map();
+const youtubeApiKey = process.env.YT3_API_KEY;
+const defaultVideos = {
+    yt: 'M7lc1UVf-VE',
+    dm: 'x26m1j4',
+    vimeo: '76979871',
+    html5: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
+};
 
 // Set given room for url parameter
-var given_room = ""
+let given_room = '';
 
-app.use(express.static(__dirname + '/'));
-
-server.listen(process.env.PORT || 3000);
-console.log('Server Started . . .');
-
-
-// app.param('room', function(req,res, next, room){
-//     console.log("testing")
-//     console.log(room)
-//     given_room = room
-// res.sendFile(__dirname + '/index.html');
-// });
-
+app.use(express.static(__dirname));
 
 app.get('/:room', function(req, res) {
-    given_room = req.params.room
+    given_room = req.params.room;
     res.sendFile(__dirname + '/index.html');
 });
 
+server.listen(process.env.PORT || 3000, function() {
+    console.log('Server listening on port %s', server.address().port);
+});
 
-//var roomno = 1;
-/*
 io.on('connection', function(socket) {
+    console.log('Connected: %s sockets connected', io.sockets.sockets.size);
 
-   //Increase roomno 2 clients are present in a room.
-   //if(io.nsps['/'].adapter.rooms["room-"+roomno] && io.nsps['/'].adapter.rooms["room-"+roomno].length > 1) roomno++;
+    socket.emit('set id', { id: given_room });
 
-   // For now have it be the same room for everyone!
-   socket.join("room-"+roomno);
-
-   //Send this event to everyone in the room.
-   io.sockets.in("room-"+roomno).emit('connectToRoom', "You are in room no. "+roomno);
-})*/
-
-var roomno = 1;
-
-io.sockets.on('connection', function(socket) {
-    // Connect Socket
-    connections.push(socket);
-    console.log('Connected: %s sockets connected', connections.length);
-
-    // Set default room, if provided in url
-    socket.emit('set id', {
-        id: given_room
-    })
-
-    // io.sockets.emit('broadcast',{ description: connections.length + ' clients connected!'});
-
-    // For now have it be the same room for everyone!
-    //socket.join("room-"+roomno);
-
-    //Send this event to everyone in the room.
-    //io.sockets.in("room-"+roomno).emit('connectToRoom', "You are in room no. "+roomno);
-
-    // reset url parameter
-    // Workaround because middleware was not working right
-    socket.on('reset url', function(data) {
-        given_room = ""
+    socket.on('reset url', function() {
+        given_room = '';
     });
 
-    // Disconnect
-    socket.on('disconnect', function(data) {
-
-        // If socket username is found
-        if (users.indexOf(socket.username) != -1) {
-            users.splice((users.indexOf(socket.username)), 1);
-            updateUsernames();
-        }
-
-        connections.splice(connections.indexOf(socket), 1);
-        console.log(socket.id + ' Disconnected: %s sockets connected', connections.length);
-        // console.log(io.sockets.adapter.rooms['room-' + socket.roomnum])
-        // console.log(socket.roomnum)
-
-
-        // HOST DISCONNECT
-        // Need to check if current socket is the host of the roomnum
-        // If it is the host, needs to auto assign to another socket in the room
-
-        // Grabs room from userrooms data structure
-        var id = socket.id
-        var roomnum = userrooms[id]
-        var room = io.sockets.adapter.rooms['room-' + roomnum]
-
-        // If you are not the last socket to leave
-        if (room !== undefined) {
-            // If you are the host
-            if (socket.id == room.host) {
-                // Reassign
-                console.log("hello i am the host " + socket.id + " and i am leaving my responsibilities to " + Object.keys(room.sockets)[0])
-                io.to(Object.keys(room.sockets)[0]).emit('autoHost', {
-                    roomnum: roomnum
-                })
-            }
-
-            // Remove from users list
-            // If socket username is found
-            if (room.users.indexOf(socket.username) != -1) {
-                room.users.splice((room.users.indexOf(socket.username)), 1);
-                updateRoomUsers(roomnum);
-            }
-        }
-
-        // Delete socket from userrooms
-        delete userrooms[id]
-
+    socket.on('disconnect', function() {
+        leaveRoom();
+        console.log('%s disconnected: %s sockets connected', socket.id, io.sockets.sockets.size);
     });
 
-    // ------------------------------------------------------------------------
-    // New room
-    socket.on('new room', function(data, callback) {
-        //callback(true);
-        // Roomnum passed through
-        socket.roomnum = data;
-
-        // This stores the room data for all sockets
-        userrooms[socket.id] = data
-
-        var host = null
-        var init = false
-
-        // Sets default room value to 1
-        if (socket.roomnum == null || socket.roomnum == "") {
-            socket.roomnum = '1'
-            userrooms[socket.id] = '1'
+    socket.on('new room', function(data) {
+        const roomnum = String(data ?? '') || '1';
+        if (socket.roomnum === roomnum) {
+            return;
         }
 
-        // Adds the room to a global array
-        if (!rooms.includes(socket.roomnum)) {
-            rooms.push(socket.roomnum);
-        }
+        leaveRoom();
+        socket.roomnum = roomnum;
+        const roomKey = 'room-' + roomnum;
+        socket.join(roomKey);
 
-        // Checks if the room exists or not
-        // console.log(io.sockets.adapter.rooms['room-' + socket.roomnum] !== undefined)
-        if (io.sockets.adapter.rooms['room-' + socket.roomnum] === undefined) {
-            socket.send(socket.id)
-            // Sets the first socket to join as the host
-            host = socket.id
-            init = true
-
-            // Set the host on the client side
+        let room = roomStates.get(roomKey);
+        const isNewRoom = !room;
+        if (isNewRoom) {
+            room = {
+                host: socket.id,
+                hostName: socket.username,
+                users: [],
+                currPlayer: 0,
+                currVideo: { ...defaultVideos },
+                prevVideo: {
+                    yt: { id: defaultVideos.yt, time: 0 },
+                    dm: { id: defaultVideos.dm, time: 0 },
+                    vimeo: { id: defaultVideos.vimeo, time: 0 },
+                    html5: { id: defaultVideos.html5, time: 0 },
+                },
+                queue: { yt: [], dm: [], vimeo: [], html5: [] },
+            };
+            roomStates.set(roomKey, room);
+            socket.send(socket.id);
             socket.emit('setHost');
-            //console.log(socket.id)
-        } else {
-            console.log(socket.roomnum)
-            host = io.sockets.adapter.rooms['room-' + socket.roomnum].host
         }
+        room.users.push(socket.username);
 
-        // Actually join the room
-        console.log(socket.username + " connected to room-" + socket.roomnum)
-        socket.join("room-" + socket.roomnum);
+        io.to(roomKey).emit('changeHostLabel', { username: room.hostName });
+        updateQueueVideos();
 
-        // Sets the default values when first initializing
-        if (init) {
-            // Sets the host
-            io.sockets.adapter.rooms['room-' + socket.roomnum].host = host
-            // Default Player
-            io.sockets.adapter.rooms['room-' + socket.roomnum].currPlayer = 0
-            // Default video
-            io.sockets.adapter.rooms['room-' + socket.roomnum].currVideo = {
-                yt: 'M7lc1UVf-VE',
-                dm: 'x26m1j4',
-                vimeo: '76979871',
-                html5: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4'
-            }
-            // Previous Video
-            io.sockets.adapter.rooms['room-' + socket.roomnum].prevVideo = {
-                yt: {
-                    id: 'M7lc1UVf-VE',
-                    time: 0
-                },
-                dm: {
-                    id: 'x26m1j4',
-                    time: 0
-                },
-                vimeo: {
-                    id: '76979871',
-                    time: 0
-                },
-                html5: {
-                    id: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
-                    time: 0
-                }
-            }
-            // Host username
-            io.sockets.adapter.rooms['room-' + socket.roomnum].hostName = socket.username
-            // Keep list of online users
-            io.sockets.adapter.rooms['room-' + socket.roomnum].users = [socket.username]
-            // Set an empty queue
-            io.sockets.adapter.rooms['room-' + socket.roomnum].queue = {
-                yt: [],
-                dm: [],
-                vimeo: [],
-                html5: []
-            }
-        }
-
-        // Set Host label
-        io.sockets.in("room-" + socket.roomnum).emit('changeHostLabel', {
-            username: io.sockets.adapter.rooms['room-' + socket.roomnum].hostName
-        })
-
-        // Set Queue
-        updateQueueVideos()
-
-        // Gets current video from room variable
-        switch (io.sockets.adapter.rooms['room-' + socket.roomnum].currPlayer) {
+        let currentVideo;
+        switch (room.currPlayer) {
             case 0:
-                var currVideo = io.sockets.adapter.rooms['room-' + socket.roomnum].currVideo.yt
+                currentVideo = room.currVideo.yt;
                 break;
             case 1:
-                var currVideo = io.sockets.adapter.rooms['room-' + socket.roomnum].currVideo.dm
+                currentVideo = room.currVideo.dm;
+                io.to(roomKey).emit('createDaily', {});
                 break;
             case 2:
-                var currVideo = io.sockets.adapter.rooms['room-' + socket.roomnum].currVideo.vimeo
+                currentVideo = room.currVideo.vimeo;
+                io.to(roomKey).emit('createVimeo', {});
                 break;
             case 3:
-                var currVideo = io.sockets.adapter.rooms['room-' + socket.roomnum].currVideo.html5
+                currentVideo = room.currVideo.html5;
+                io.to(roomKey).emit('createHTML5', {});
                 break;
             default:
-                console.log("Error invalid player id")
+                console.log('Error invalid player id');
         }
-        var currYT = io.sockets.adapter.rooms['room-' + socket.roomnum].currVideo.yt
+        socket.emit('changeVideoClient', { videoId: currentVideo });
 
-        // Change the video player to current One
-        switch (io.sockets.adapter.rooms['room-' + socket.roomnum].currPlayer) {
-            case 0:
-                // YouTube is default so do nothing
-                break;
-            case 1:
-                io.sockets.in("room-" + socket.roomnum).emit('createDaily', {});
-                break;
-            case 2:
-                io.sockets.in("room-" + socket.roomnum).emit('createVimeo', {});
-                break;
-            case 3:
-                io.sockets.in("room-" + socket.roomnum).emit('createHTML5', {});
-                break;
-            default:
-                console.log("Error invalid player id")
-        }
-
-        // Change the video to the current one
-        socket.emit('changeVideoClient', {
-            videoId: currVideo
-        });
-
-        // Get time from host which calls change time for that socket
-        if (socket.id != host) {
-            //socket.broadcast.to(host).emit('getTime', { id: socket.id });
-            console.log("call the damn host " + host)
-
-            // Set a timeout so the video can load before it syncs
+        if (!isNewRoom) {
+            // Give the guest's player a moment to load before asking the host to sync.
             setTimeout(function() {
-                socket.broadcast.to(host).emit('getData');
+                if (socket.rooms.has(roomKey) && roomStates.get(roomKey) === room) {
+                    socket.to(room.host).emit('getData');
+                }
             }, 1000);
-            //socket.broadcast.to(host).emit('getData');
-
-            // Push to users in the room
-            io.sockets.adapter.rooms['room-' + socket.roomnum].users.push(socket.username)
-
-            // socket.emit('changeVideoClient', {
-            //     videoId: currVideo
-            // });
-
-            // This calls back the function on the host client
-            //callback(true)
-
-            // DISABLE CONTROLS - DEPRECATED
-            // socket.emit('hostControls');
-        } else {
-            console.log("I am the host")
-            //socket.emit('auto sync');
-
-            // Auto syncing is not working atm
-            // socket.broadcast.to(host).emit('auto sync');
         }
-
-        // Update online users
-        updateRoomUsers(socket.roomnum)
-
-        // This is all of the rooms
-        // io.sockets.adapter.rooms['room-1'].currVideo = "this is the video"
-        // console.log(io.sockets.adapter.rooms['room-1']);
+        updateRoomUsers(roomnum, room);
     });
-    // ------------------------------------------------------------------------
-
-
 
     // ------------------------------------------------------------------------
     // ------------------------- Socket Functions -----------------------------
@@ -335,34 +151,34 @@ io.sockets.on('connection', function(socket) {
         });
 
         // Sync up
-        // host = io.sockets.adapter.rooms['room-' + roomnum].host
         // console.log("let me sync "+host)
         // socket.broadcast.to(host).emit('getData');
     });
 
     socket.on('play next', function(data, callback) {
         var videoId = "QUEUE IS EMPTY"
-        if (io.sockets.adapter.rooms['room-' + socket.roomnum] !== undefined) {
-            switch (io.sockets.adapter.rooms['room-' + socket.roomnum].currPlayer) {
+        const room = roomStates.get('room-' + socket.roomnum);
+        if (room) {
+            switch (room.currPlayer) {
                 case 0:
-                    if (io.sockets.adapter.rooms['room-' + socket.roomnum].queue.yt.length > 0) {
+                    if (room.queue.yt.length > 0) {
                         // Gets the video id from the room object
-                        videoId = io.sockets.adapter.rooms['room-' + socket.roomnum].queue.yt.shift().videoId
+                        videoId = room.queue.yt.shift().videoId
                     }
                     break;
                 case 1:
-                    if (io.sockets.adapter.rooms['room-' + socket.roomnum].queue.dm.length > 0) {
-                        videoId = io.sockets.adapter.rooms['room-' + socket.roomnum].queue.dm.shift().videoId
+                    if (room.queue.dm.length > 0) {
+                        videoId = room.queue.dm.shift().videoId
                     }
                     break;
                 case 2:
-                    if (io.sockets.adapter.rooms['room-' + socket.roomnum].queue.dm.length > 0) {
-                        videoId = io.sockets.adapter.rooms['room-' + socket.roomnum].queue.vimeo.shift().videoId
+                    if (room.queue.dm.length > 0) {
+                        videoId = room.queue.vimeo.shift().videoId
                     }
                     break;
                 case 3:
-                    if (io.sockets.adapter.rooms['room-' + socket.roomnum].queue.html5.length > 0) {
-                        videoId = io.sockets.adapter.rooms['room-' + socket.roomnum].queue.html5.shift().videoId
+                    if (room.queue.html5.length > 0) {
+                        videoId = room.queue.html5.shift().videoId
                     }
                     break;
                 default:
@@ -379,13 +195,13 @@ io.sockets.on('connection', function(socket) {
 
     // Sync video
     socket.on('sync video', function(data) {
-        if (io.sockets.adapter.rooms['room-' + socket.roomnum] !== undefined) {
-            var roomnum = data.room
+        const room = roomStates.get('room-' + socket.roomnum);
+        if (room) {
+            const roomnum = socket.roomnum;
             var currTime = data.time
             var state = data.state
             var videoId = data.videoId
-            var playerId = io.sockets.adapter.rooms['room-' + roomnum].currPlayer
-            // var videoId = io.sockets.adapter.rooms['room-'+roomnum].currVideo
+            var playerId = room.currPlayer
             io.sockets.in("room-" + roomnum).emit('syncVideoClient', {
                 time: currTime,
                 state: state,
@@ -398,44 +214,47 @@ io.sockets.on('connection', function(socket) {
     // Enqueue video
     // Gets title then calls back
     socket.on('enqueue video', function(data) {
-        if (io.sockets.adapter.rooms['room-' + socket.roomnum] !== undefined) {
-            test = false
+        const room = roomStates.get('room-' + socket.roomnum);
+        if (room) {
             var user = data.user
             var videoId = data.videoId
             var title = ""
-            switch (io.sockets.adapter.rooms['room-' + socket.roomnum].currPlayer) {
+            switch (room.currPlayer) {
                 case 0:
                     // See yt.js file
                     socket.emit('get title', {
                         videoId: videoId,
                         user: user,
-                        api_key: YT3_API_KEY
+                        api_key: youtubeApiKey
                     }, function(data) {
+                        if (roomStates.get('room-' + socket.roomnum) !== room) {
+                            return;
+                        }
                         videoId = data.videoId
                         title = data.title
-                        io.sockets.adapter.rooms['room-' + socket.roomnum].queue.yt.push({
+                        room.queue.yt.push({
                             videoId: videoId,
                             title: title
                         })
-                        console.log(io.sockets.adapter.rooms['room-' + socket.roomnum].queue.yt)
+                        console.log(room.queue.yt)
                         // Update front end
                         updateQueueVideos()
                     })
                     break;
                 case 1:
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].queue.dm.push({
+                    room.queue.dm.push({
                         videoId: videoId,
                         title: title
                     })
                     break;
                 case 2:
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].queue.vimeo.push({
+                    room.queue.vimeo.push({
                         videoId: videoId,
                         title: title
                     })
                     break;
                 case 3:
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].queue.html5.push({
+                    room.queue.html5.push({
                         videoId: videoId,
                         title: title
                     })
@@ -450,16 +269,17 @@ io.sockets.on('connection', function(socket) {
     // Gets all of the playlist videos and enqueues them
     // Only supported for YouTube
     socket.on('enqueue playlist', function(data) {
-        if (io.sockets.adapter.rooms['room-' + socket.roomnum] !== undefined) {
+        const room = roomStates.get('room-' + socket.roomnum);
+        if (room) {
             var user = data.user
             var playlistId = data.playlistId
-            switch (io.sockets.adapter.rooms['room-' + socket.roomnum].currPlayer) {
+            switch (room.currPlayer) {
                 case 0:
                     // See yt.js file
                     socket.emit('get playlist videos', {
                         playlistId: playlistId,
                         user: user,
-                        api_key: YT3_API_KEY
+                        api_key: youtubeApiKey
                     })
                     break;
                 case 1:
@@ -476,19 +296,20 @@ io.sockets.on('connection', function(socket) {
 
     // Empty the queue
     socket.on('empty queue', function(data) {
-        if (io.sockets.adapter.rooms['room-' + socket.roomnum] !== undefined) {
-            switch (io.sockets.adapter.rooms['room-' + socket.roomnum].currPlayer) {
+        const room = roomStates.get('room-' + socket.roomnum);
+        if (room) {
+            switch (room.currPlayer) {
                 case 0:
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].queue.yt = []
+                    room.queue.yt = []
                     break;
                 case 1:
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].queue.dm = []
+                    room.queue.dm = []
                     break;
                 case 2:
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].queue.vimeo = []
+                    room.queue.vimeo = []
                     break;
                 case 3:
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].queue.html5 = []
+                    room.queue.html5 = []
                     break;
                 default:
                     console.log("Error invalid player id")
@@ -499,20 +320,21 @@ io.sockets.on('connection', function(socket) {
 
     // Remove a specific video from queue
     socket.on('remove at', function(data) {
-        if (io.sockets.adapter.rooms['room-' + socket.roomnum] !== undefined) {
+        const room = roomStates.get('room-' + socket.roomnum);
+        if (room) {
             var idx = data.idx
-            switch (io.sockets.adapter.rooms['room-' + socket.roomnum].currPlayer) {
+            switch (room.currPlayer) {
                 case 0:
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].queue.yt.splice(idx, 1)
+                    room.queue.yt.splice(idx, 1)
                     break;
                 case 1:
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].queue.dm.splice(idx, 1)
+                    room.queue.dm.splice(idx, 1)
                     break;
                 case 2:
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].queue.vimeo.splice(idx, 1)
+                    room.queue.vimeo.splice(idx, 1)
                     break;
                 case 3:
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].queue.html5.splice(idx, 1)
+                    room.queue.html5.splice(idx, 1)
                     break;
                 default:
                     console.log("Error invalid player id")
@@ -523,22 +345,23 @@ io.sockets.on('connection', function(socket) {
 
     // Play a specific video from queue
     socket.on('play at', function(data, callback) {
-        if (io.sockets.adapter.rooms['room-' + socket.roomnum] !== undefined) {
+        const room = roomStates.get('room-' + socket.roomnum);
+        if (room) {
             var idx = data.idx
             var videoId = ""
-            switch (io.sockets.adapter.rooms['room-' + socket.roomnum].currPlayer) {
+            switch (room.currPlayer) {
                 case 0:
-                    videoId = io.sockets.adapter.rooms['room-' + socket.roomnum].queue.yt[idx].videoId
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].queue.yt.splice(idx, 1)
+                    videoId = room.queue.yt[idx].videoId
+                    room.queue.yt.splice(idx, 1)
                     break;
                 case 1:
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].queue.dm.splice(idx, 1)
+                    room.queue.dm.splice(idx, 1)
                     break;
                 case 2:
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].queue.vimeo.splice(idx, 1)
+                    room.queue.vimeo.splice(idx, 1)
                     break;
                 case 3:
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].queue.html5.splice(idx, 1)
+                    room.queue.html5.splice(idx, 1)
                     break;
                 default:
                     console.log("Error invalid player id")
@@ -552,42 +375,41 @@ io.sockets.on('connection', function(socket) {
 
     // Change video
     socket.on('change video', function(data, callback) {
-        if (io.sockets.adapter.rooms['room-' + socket.roomnum] !== undefined) {
-            var roomnum = data.room
+        const room = roomStates.get('room-' + socket.roomnum);
+        if (room) {
+            const roomnum = socket.roomnum;
             var videoId = data.videoId
             var time = data.time
-            var host = io.sockets.adapter.rooms['room-' + socket.roomnum].host
 
             // This changes the room variable to the video id
-            // io.sockets.adapter.rooms['room-' + roomnum].currVideo = videoId
-            switch (io.sockets.adapter.rooms['room-' + socket.roomnum].currPlayer) {
+            switch (room.currPlayer) {
                 case 0:
                     // Set prev video before changing
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].prevVideo.yt.id = io.sockets.adapter.rooms['room-' + socket.roomnum].currVideo.yt
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].prevVideo.yt.time = time
+                    room.prevVideo.yt.id = room.currVideo.yt
+                    room.prevVideo.yt.time = time
                     // Set new video id
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].currVideo.yt = videoId
+                    room.currVideo.yt = videoId
                     break;
                 case 1:
                     // Set prev video before changing
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].prevVideo.dm.id = io.sockets.adapter.rooms['room-' + socket.roomnum].currVideo.dm
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].prevVideo.dm.time = time
+                    room.prevVideo.dm.id = room.currVideo.dm
+                    room.prevVideo.dm.time = time
                     // Set new video id
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].currVideo.dm = videoId
+                    room.currVideo.dm = videoId
                     break;
                 case 2:
                     // Set prev video before changing
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].prevVideo.vimeo.id = io.sockets.adapter.rooms['room-' + socket.roomnum].currVideo.vimeo
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].prevVideo.vimeo.time = time
+                    room.prevVideo.vimeo.id = room.currVideo.vimeo
+                    room.prevVideo.vimeo.time = time
                     // Set new video id
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].currVideo.vimeo = videoId
+                    room.currVideo.vimeo = videoId
                     break;
                 case 3:
                     // Set prev video before changing
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].prevVideo.html5.id = io.sockets.adapter.rooms['room-' + socket.roomnum].currVideo.html5
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].prevVideo.html5.time = time
+                    room.prevVideo.html5.id = room.currVideo.html5
+                    room.prevVideo.html5.time = time
                     // Set new video id
-                    io.sockets.adapter.rooms['room-' + socket.roomnum].currVideo.html5 = videoId
+                    room.currVideo.html5 = videoId
                     break;
                 default:
                     console.log("Error invalid player id")
@@ -611,32 +433,29 @@ io.sockets.on('connection', function(socket) {
         //     socket.broadcast.to(host).emit('getData');
         // }, 1000);
 
-        // console.log(io.sockets.adapter.rooms['room-1'])
     });
 
     // Change to previous video
     socket.on('change previous video', function(data, callback) {
-        if (io.sockets.adapter.rooms['room-' + socket.roomnum] !== undefined) {
-            var roomnum = data.room
-            var host = io.sockets.adapter.rooms['room-' + socket.roomnum].host
-
+        const room = roomStates.get('room-' + socket.roomnum);
+        if (room) {
             // This sets the videoId to the proper previous video
-            switch (io.sockets.adapter.rooms['room-' + socket.roomnum].currPlayer) {
+            switch (room.currPlayer) {
                 case 0:
-                    var videoId = io.sockets.adapter.rooms['room-' + socket.roomnum].prevVideo.yt.id
-                    var time = io.sockets.adapter.rooms['room-' + socket.roomnum].prevVideo.yt.time
+                    var videoId = room.prevVideo.yt.id
+                    var time = room.prevVideo.yt.time
                     break;
                 case 1:
-                    var videoId = io.sockets.adapter.rooms['room-' + socket.roomnum].prevVideo.dm.id
-                    var time = io.sockets.adapter.rooms['room-' + socket.roomnum].prevVideo.dm.time
+                    var videoId = room.prevVideo.dm.id
+                    var time = room.prevVideo.dm.time
                     break;
                 case 2:
-                    var videoId = io.sockets.adapter.rooms['room-' + socket.roomnum].prevVideo.vimeo.id
-                    var time = io.sockets.adapter.rooms['room-' + socket.roomnum].prevVideo.vimeo.time
+                    var videoId = room.prevVideo.vimeo.id
+                    var time = room.prevVideo.vimeo.time
                     break;
                 case 3:
-                    var videoId = io.sockets.adapter.rooms['room-' + socket.roomnum].prevVideo.html5.id
-                    var time = io.sockets.adapter.rooms['room-' + socket.roomnum].prevVideo.html5.time
+                    var videoId = room.prevVideo.html5.id
+                    var time = room.prevVideo.html5.time
                     break;
                 default:
                     console.log("Error invalid player id")
@@ -653,20 +472,21 @@ io.sockets.on('connection', function(socket) {
 
     // Get video id based on player
     socket.on('get video', function(callback) {
-        if (io.sockets.adapter.rooms['room-' + socket.roomnum] !== undefined) {
+        const room = roomStates.get('room-' + socket.roomnum);
+        if (room) {
             // Gets current video from room variable
-            switch (io.sockets.adapter.rooms['room-' + socket.roomnum].currPlayer) {
+            switch (room.currPlayer) {
                 case 0:
-                    var currVideo = io.sockets.adapter.rooms['room-' + socket.roomnum].currVideo.yt
+                    var currVideo = room.currVideo.yt
                     break;
                 case 1:
-                    var currVideo = io.sockets.adapter.rooms['room-' + socket.roomnum].currVideo.dm
+                    var currVideo = room.currVideo.dm
                     break;
                 case 2:
-                    var currVideo = io.sockets.adapter.rooms['room-' + socket.roomnum].currVideo.vimeo
+                    var currVideo = room.currVideo.vimeo
                     break;
                 case 3:
-                    var currVideo = io.sockets.adapter.rooms['room-' + socket.roomnum].currVideo.html5
+                    var currVideo = room.currVideo.html5
                     break;
                 default:
                     console.log("Error invalid player id")
@@ -678,8 +498,9 @@ io.sockets.on('connection', function(socket) {
 
     // Change video player
     socket.on('change player', function(data) {
-        if (io.sockets.adapter.rooms['room-' + socket.roomnum] !== undefined) {
-            var roomnum = data.room
+        const room = roomStates.get('room-' + socket.roomnum);
+        if (room) {
+            const roomnum = socket.roomnum;
             var playerId = data.playerId
 
             io.sockets.in("room-" + roomnum).emit('pauseVideoClient');
@@ -702,11 +523,10 @@ io.sockets.on('connection', function(socket) {
             }
 
             // This changes the room variable to the player id
-            io.sockets.adapter.rooms['room-' + roomnum].currPlayer = playerId
-            // console.log(io.sockets.adapter.rooms['room-' + socket.roomnum].currPlayer)
+            room.currPlayer = playerId
 
             // This syncs the host whenever the player changes
-            host = io.sockets.adapter.rooms['room-' + socket.roomnum].host
+            const host = room.host;
             socket.broadcast.to(host).emit('getData')
         }
 
@@ -714,7 +534,8 @@ io.sockets.on('connection', function(socket) {
 
     // Change video player
     socket.on('change single player', function(data) {
-        if (io.sockets.adapter.rooms['room-' + socket.roomnum] !== undefined) {
+        const room = roomStates.get('room-' + socket.roomnum);
+        if (room) {
             var playerId = data.playerId
 
             switch (playerId) {
@@ -734,7 +555,7 @@ io.sockets.on('connection', function(socket) {
                     console.log("Error invalid player id")
             }
             // After changing the player, resync with the host
-            host = io.sockets.adapter.rooms['room-' + socket.roomnum].host
+            const host = room.host;
             socket.broadcast.to(host).emit('getData')
         }
     })
@@ -757,8 +578,6 @@ io.sockets.on('connection', function(socket) {
         var encodedUser = data.replace(/</g, "&lt;").replace(/>/g, "&gt;");
         socket.username = encodedUser;
         //console.log(socket.username)
-        users.push(socket.username);
-        updateUsernames();
     });
 
     // Changes time for a specific socket
@@ -773,9 +592,10 @@ io.sockets.on('connection', function(socket) {
 
     // This just calls the syncHost function
     socket.on('sync host', function(data) {
-        if (io.sockets.adapter.rooms['room-' + socket.roomnum] !== undefined) {
+        const room = roomStates.get('room-' + socket.roomnum);
+        if (room) {
             //socket.broadcast.to(host).emit('syncVideoClient', { time: time, state: state, videoId: videoId });
-            var host = io.sockets.adapter.rooms['room-' + socket.roomnum].host
+            var host = room.host
             // If not host, recall it on host
             if (socket.id != host) {
                 socket.broadcast.to(host).emit('getData')
@@ -793,25 +613,25 @@ io.sockets.on('connection', function(socket) {
 
     // Change host
     socket.on('change host', function(data) {
-        if (io.sockets.adapter.rooms['room-' + socket.roomnum] !== undefined) {
-            console.log(io.sockets.adapter.rooms['room-' + socket.roomnum])
-            var roomnum = data.room
+        const room = roomStates.get('room-' + socket.roomnum);
+        if (room) {
+            console.log(room)
+            const roomnum = socket.roomnum;
             var newHost = socket.id
-            var currHost = io.sockets.adapter.rooms['room-' + socket.roomnum].host
+            var currHost = room.host
 
             // If socket is already the host!
             if (newHost != currHost) {
                 console.log("I want to be the host and my socket id is: " + newHost);
-                //console.log(io.sockets.adapter.rooms['room-' + socket.roomnum])
 
                 // Broadcast to current host and set false
                 socket.broadcast.to(currHost).emit('unSetHost')
                 // Reset host
-                io.sockets.adapter.rooms['room-' + socket.roomnum].host = newHost
+                room.host = newHost
                 // Broadcast to new host and set true
                 socket.emit('setHost')
 
-                io.sockets.adapter.rooms['room-' + socket.roomnum].hostName = socket.username
+                room.hostName = socket.username
                 // Update host label in all sockets
                 io.sockets.in("room-" + roomnum).emit('changeHostLabel', {
                     username: socket.username
@@ -827,9 +647,10 @@ io.sockets.on('connection', function(socket) {
 
     // Get host data
     socket.on('get host data', function(data) {
-        if (io.sockets.adapter.rooms['room-' + socket.roomnum] !== undefined) {
-            var roomnum = data.room
-            var host = io.sockets.adapter.rooms['room-' + roomnum].host
+        const room = roomStates.get('room-' + socket.roomnum);
+        if (room) {
+            const roomnum = socket.roomnum;
+            var host = room.host
 
             // Broadcast to current host and set false
             // Call back not supported when broadcasting
@@ -894,63 +715,50 @@ io.sockets.on('connection', function(socket) {
         }
     })
 
-    //------------------------------------------------------------------------------
-    // Async get current time
-    socket.on('auto sync', function(data) {
-        var async = require("async");
-        var http = require("http");
+    function leaveRoom() {
+        const roomnum = socket.roomnum;
+        const roomKey = 'room-' + roomnum;
+        const room = roomStates.get(roomKey);
+        if (!room) {
+            return;
+        }
 
-        //Delay of 5 seconds
-        var delay = 5000;
+        socket.leave(roomKey);
+        const wasHost = room.host === socket.id;
+        if (wasHost && socket.connected) {
+            socket.emit('unSetHost');
+        }
 
-        async.forever(
+        const members = io.sockets.adapter.rooms.get(roomKey);
+        if (!members?.size) {
+            roomStates.delete(roomKey);
+            return;
+        }
 
-            function(next) {
-                // Continuously update stream with data
-                //var time = io.sockets.in("room-"+1).emit('getTime', {});
-                //Store data in database
-                //console.log(time);
+        if (wasHost) {
+            const nextHost = members.values().next().value;
+            io.to(nextHost).emit('autoHost', { roomnum });
+        }
 
-                console.log("i am auto syncing")
-                socket.emit('syncHost');
-
-                //Repeat after the delay
-                setTimeout(function() {
-                    next();
-                }, delay)
-            },
-            function(err) {
-                console.error(err);
-            }
-        );
-    });
-
-
-    // Some update functions --------------------------------------------------
-    // Update all users
-    function updateUsernames() {
-        // io.sockets.emit('get users', users);
-        // console.log(users)
-    }
-
-    // Update the room usernames
-    function updateRoomUsers(roomnum) {
-        if (io.sockets.adapter.rooms['room-' + socket.roomnum] !== undefined) {
-            var roomUsers = io.sockets.adapter.rooms['room-' + socket.roomnum].users
-            io.sockets.in("room-" + roomnum).emit('get users', roomUsers)
+        const userIndex = room.users.indexOf(socket.username);
+        if (userIndex !== -1) {
+            room.users.splice(userIndex, 1);
+            updateRoomUsers(roomnum, room);
         }
     }
 
-    // Update the playlist/queue
+    function updateRoomUsers(roomnum, room) {
+        io.to('room-' + roomnum).emit('get users', room.users);
+    }
+
     function updateQueueVideos() {
-        if (io.sockets.adapter.rooms['room-' + socket.roomnum] !== undefined) {
-            var vidlist = io.sockets.adapter.rooms['room-' + socket.roomnum].queue
-            var currPlayer = io.sockets.adapter.rooms['room-' + socket.roomnum].currPlayer
-            io.sockets.in("room-" + socket.roomnum).emit('get vidlist', {
-                vidlist: vidlist,
-                currPlayer: currPlayer,
-            })
+        const roomKey = 'room-' + socket.roomnum;
+        const room = roomStates.get(roomKey);
+        if (room) {
+            io.to(roomKey).emit('get vidlist', {
+                vidlist: room.queue,
+                currPlayer: room.currPlayer,
+            });
         }
     }
-
-})
+});
